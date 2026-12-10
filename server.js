@@ -2,20 +2,177 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const axios = require("axios");
+const path = require("node:path");
 
 const app = express();
+app.disable("x-powered-by");
 app.use(cors());
 app.use(express.json());
-app.use(express.static(__dirname));
+
+const YAHOO_HEADERS = { "User-Agent": "Mozilla/5.0" };
+const SYMBOL_PATTERN = /^[A-Za-z0-9.^=-]{1,15}$/;
+const MAX_BATCH_SYMBOLS = 25;
+const BATCH_CONCURRENCY = 5;
+const CACHE_MAX_ENTRIES = 500;
+const CHART_RANGES = {
+    "1d": { range: "1d", interval: "5m", ttl: 60_000 },
+    "5d": { range: "5d", interval: "15m", ttl: 300_000 },
+    "1mo": { range: "1mo", interval: "1d", ttl: 300_000 },
+    "6mo": { range: "6mo", interval: "1d", ttl: 300_000 },
+    "1y": { range: "1y", interval: "1d", ttl: 300_000 },
+    "5y": { range: "5y", interval: "1wk", ttl: 300_000 },
+};
+// Only the frontend files are public; server code and config files stay private.
+const PUBLIC_FILES = ["index.html", "app.js", "config.js", "chart.js", "features.js", "features.css"];
+
+const cache = new Map();
+
+function cached(key, ttlMs, load) {
+    const entry = cache.get(key);
+    if (entry?.pending) return entry.pending;
+    if (entry && entry.expires > Date.now()) return Promise.resolve(entry.value);
+
+    const pending = load().then(
+        (value) => {
+            cache.delete(key);
+            cache.set(key, { value, expires: Date.now() + ttlMs });
+            while (cache.size > CACHE_MAX_ENTRIES) {
+                cache.delete(cache.keys().next().value);
+            }
+            return value;
+        },
+        (error) => {
+            cache.delete(key);
+            throw error;
+        }
+    );
+    cache.set(key, { pending });
+    return pending;
+}
+
+function rateLimit({ windowMs, max }) {
+    const clients = new Map();
+    setInterval(() => {
+        const now = Date.now();
+        for (const [key, entry] of clients) {
+            if (entry.resetAt <= now) clients.delete(key);
+        }
+    }, windowMs).unref();
+
+    return (req, res, next) => {
+        const now = Date.now();
+        let entry = clients.get(req.ip);
+        if (!entry || entry.resetAt <= now) {
+            entry = { count: 0, resetAt: now + windowMs };
+            clients.set(req.ip, entry);
+        }
+
+        entry.count += 1;
+        if (entry.count > max) {
+            res.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
+            return res.status(429).json({ error: "Too many requests. Please slow down." });
+        }
+        next();
+    };
+}
+
+async function mapWithConcurrency(items, limit, task) {
+    const results = new Array(items.length);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const index = next++;
+            results[index] = await task(items[index]);
+        }
+    });
+    await Promise.all(workers);
+    return results;
+}
+
+async function fetchChart(symbol, params) {
+    const response = await axios.get(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}`,
+        { params, headers: YAHOO_HEADERS, timeout: 10000 }
+    );
+    return response.data?.chart?.result?.[0] || null;
+}
+
+function buildQuote(stockData) {
+    const { meta, indicators } = stockData;
+    const quote = indicators?.quote?.[0] || {};
+    const currentPrice = meta.regularMarketPrice;
+    const previousClose = meta.chartPreviousClose;
+    const change = meta.fulldayChange ?? currentPrice - previousClose;
+    const percentChange = meta.fulldayChangePercent
+        ?? (previousClose ? (change / previousClose) * 100 : 0);
+    const now = Math.floor(Date.now() / 1000);
+    const marketState = ["pre", "regular", "post"].find((state) => {
+        const period = meta.currentTradingPeriod?.[state];
+        return period && now >= period.start && now < period.end;
+    })?.toUpperCase() || "CLOSED";
+
+    return {
+        symbol: meta.symbol,
+        name: meta.longName || meta.shortName || meta.symbol,
+        price: currentPrice,
+        currency: meta.currency,
+        change,
+        percentChange,
+        high: meta.regularMarketDayHigh ?? quote.high?.[0],
+        low: meta.regularMarketDayLow ?? quote.low?.[0],
+        open: quote.open?.[0],
+        volume: meta.regularMarketVolume ?? quote.volume?.[0],
+        marketState,
+    };
+}
+
+function buildSeries(stockData, range) {
+    const quote = stockData.indicators?.quote?.[0] || {};
+    const points = [];
+    (stockData.timestamp || []).forEach((t, index) => {
+        const close = quote.close?.[index];
+        if (close === null || close === undefined) return;
+        points.push({ t, c: close, v: quote.volume?.[index] ?? 0 });
+    });
+
+    return {
+        symbol: stockData.meta.symbol,
+        range,
+        currency: stockData.meta.currency,
+        previousClose: stockData.meta.chartPreviousClose ?? null,
+        points,
+    };
+}
+
+function sendUpstreamError(res, error, message) {
+    const isRateLimited = error.response?.status === 429;
+    res.status(isRateLimited ? 503 : 502).json({
+        error: isRateLimited
+            ? "Yahoo Finance is temporarily rate-limiting requests. Please try again later."
+            : message,
+    });
+}
+
+app.use("/api", rateLimit({ windowMs: 60_000, max: 300 }));
+
+PUBLIC_FILES.forEach((file) => {
+    app.get(`/${file}`, (req, res) => res.sendFile(path.join(__dirname, file)));
+});
+app.get("/", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
 
 // Fetch Stock Symbol from Yahoo Finance
 app.get("/api/getStockSymbol/:company", async (req, res) => {
     const companyName = req.params.company;
 
     try {
-        const response = await axios.get(`https://query2.finance.yahoo.com/v1/finance/search?q=${companyName}`, {
-            headers: { "User-Agent": "Mozilla/5.0" },
-        });
+        const response = await axios.get(
+            "https://query2.finance.yahoo.com/v1/finance/search",
+            {
+                params: { q: companyName },
+                headers: { "User-Agent": "Mozilla/5.0" },
+                timeout: 10000,
+            }
+        );
 
         const data = response.data;
         if (data.quotes && data.quotes.length > 0) {
@@ -34,48 +191,13 @@ app.get("/api/getStockData/:symbol", async (req, res) => {
     const stockSymbol = req.params.symbol.toUpperCase();
 
     try {
-        const response = await axios.get(
-            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(stockSymbol)}`,
-            {
-                params: { interval: "1d", range: "1d" },
-                headers: { "User-Agent": "Mozilla/5.0" },
-                timeout: 10000,
-            }
-        );
-        const stockData = response.data?.chart?.result?.[0];
+        const stockData = await fetchChart(stockSymbol, { interval: "1d", range: "1d" });
 
         if (!stockData) {
             return res.status(404).json({ error: "Stock symbol not found" });
         }
 
-        const { meta, indicators } = stockData;
-        const quote = indicators?.quote?.[0] || {};
-        const currentPrice = meta.regularMarketPrice;
-        const previousClose = meta.chartPreviousClose;
-        const change = meta.fulldayChange ?? currentPrice - previousClose;
-        const percentChange = meta.fulldayChangePercent
-            ?? (previousClose ? (change / previousClose) * 100 : 0);
-        const now = Math.floor(Date.now() / 1000);
-        const marketState = ["pre", "regular", "post"].find((state) => {
-            const period = meta.currentTradingPeriod?.[state];
-            return period && now >= period.start && now < period.end;
-        })?.toUpperCase() || "CLOSED";
-
-        const stockInfo = {
-            symbol: meta.symbol,
-            name: meta.longName || meta.shortName || meta.symbol,
-            price: currentPrice,
-            currency: meta.currency,
-            change,
-            percentChange,
-            high: meta.regularMarketDayHigh ?? quote.high?.[0],
-            low: meta.regularMarketDayLow ?? quote.low?.[0],
-            open: quote.open?.[0],
-            volume: meta.regularMarketVolume ?? quote.volume?.[0],
-            marketState,
-        };
-
-        res.json(stockInfo);
+        res.json(buildQuote(stockData));
     } catch (error) {
         console.error("Error fetching stock data:", error.message);
         const isRateLimited = error.response?.status === 429;

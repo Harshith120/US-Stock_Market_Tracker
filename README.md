@@ -73,11 +73,11 @@ The frontend uses `config.js` to configure the backend URL:
 
 ```js
 window.APP_CONFIG = {
-    API_BASE_URL: "http://localhost:5000"
+    API_BASE_URL: ""
 };
 ```
 
-When deploying the frontend and backend separately, change `API_BASE_URL` to the deployed backend URL. Do not commit secrets in `config.js`.
+The config uses the same origin when Express serves both the frontend and API, and automatically targets `http://localhost:5000` when the frontend is opened from a local preview such as VS Code Live Server. When deploying the frontend and backend separately, set `API_BASE_URL` to the backend URL. Do not commit secrets in `config.js`.
 
 ## Testing
 

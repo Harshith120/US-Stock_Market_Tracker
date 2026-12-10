@@ -32,8 +32,9 @@ async function withAxiosGet(mock, run) {
 }
 
 test("resolves a company and returns its stock quote", async () => {
-    await withAxiosGet(async (url) => {
-        if (url.includes("/finance/search?")) {
+    await withAxiosGet(async (url, options) => {
+        if (url.endsWith("/finance/search")) {
+            assert.equal(options.params.q, "Apple");
             return { data: { quotes: [{ symbol: "AAPL" }] } };
         }
 

@@ -1,34 +1,42 @@
 
 // Configure backend URL
-const API_BASE_URL = window.APP_CONFIG?.API_BASE_URL || "http://localhost:5000";
+const API_BASE_URL = (window.APP_CONFIG?.API_BASE_URL || "").replace(/\/+$/, "");
+
+async function fetchJson(path) {
+    const response = await fetch(`${API_BASE_URL}${path}`);
+    const data = await response.json();
+
+    if (!response.ok) {
+        throw new Error(data.error || `Request failed with status ${response.status}`);
+    }
+
+    return data;
+}
 
 async function fetchStock() {
     const companyName = document.getElementById("stockSymbol").value.trim();
     if (!companyName) return alert("Please enter a stock name!");
 
     try {
-        // Fetch Stock Symbol from Backend Proxy
-        const symbolResponse = await fetch(
-            `${API_BASE_URL}/api/getStockSymbol/${encodeURIComponent(companyName)}`
+        const symbolData = await fetchJson(
+            `/api/getStockSymbol/${encodeURIComponent(companyName)}`
         );
-        const symbolData = await symbolResponse.json();
 
         if (!symbolData.symbol) {
             alert("Stock not found. Please enter a valid stock name.");
             return;
         }
 
-        // Fetch Stock Data from Backend Proxy
-        const stockResponse = await fetch(
-            `${API_BASE_URL}/api/getStockData/${encodeURIComponent(symbolData.symbol)}`
+        const stockData = await fetchJson(
+            `/api/getStockData/${encodeURIComponent(symbolData.symbol)}`
         );
-        const stockData = await stockResponse.json();
-
         updateUI(stockData);
+        document.getElementById("stockError").hidden = true;
     } catch (error) {
         console.error("Error fetching stock data:", error);
-        document.getElementById("stockDetails").innerHTML =
-            `<p class="text-danger">Failed to fetch stock data.</p>`;
+        const errorElement = document.getElementById("stockError");
+        errorElement.textContent = error.message || "Failed to fetch stock data.";
+        errorElement.hidden = false;
     }
 }
 
