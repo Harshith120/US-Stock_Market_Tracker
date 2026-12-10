@@ -23,7 +23,7 @@ const CHART_RANGES = {
     "5y": { range: "5y", interval: "1wk", ttl: 300_000 },
 };
 // Only the frontend files are public; server code and config files stay private.
-const PUBLIC_FILES = ["index.html", "app.js", "config.js", "chart.js", "features.js", "features.css"];
+const PUBLIC_FILES = ["index.html", "app.js", "config.js", "calc.js", "chart.js", "features.js", "features.css"];
 
 const cache = new Map();
 
@@ -209,6 +209,119 @@ app.get("/api/getStockData/:symbol", async (req, res) => {
     }
 });
 
+// Autocomplete suggestions
+app.get("/api/search", async (req, res) => {
+    const query = String(req.query.q || "").trim().slice(0, 50);
+    if (!query) return res.json({ results: [] });
+
+    try {
+        const results = await cached(`search:${query.toLowerCase()}`, 300_000, async () => {
+            const response = await axios.get(
+                "https://query2.finance.yahoo.com/v1/finance/search",
+                {
+                    params: { q: query, quotesCount: 8, newsCount: 0 },
+                    headers: YAHOO_HEADERS,
+                    timeout: 10000,
+                }
+            );
+            return (response.data?.quotes || [])
+                .filter((item) => item.symbol && ["EQUITY", "ETF", "INDEX"].includes(item.quoteType))
+                .slice(0, 8)
+                .map((item) => ({
+                    symbol: item.symbol,
+                    name: item.shortname || item.longname || item.symbol,
+                    exchange: item.exchDisp || item.exchange || "",
+                    type: item.quoteType,
+                }));
+        });
+        res.json({ results });
+    } catch (error) {
+        console.error("Error searching stocks:", error.message);
+        sendUpstreamError(res, error, "Failed to search stocks");
+    }
+});
+
+// Historical prices for charts
+app.get("/api/getChart/:symbol", async (req, res) => {
+    const symbol = req.params.symbol.toUpperCase();
+    const rangeKey = req.query.range || "1mo";
+    const config = Object.hasOwn(CHART_RANGES, rangeKey) ? CHART_RANGES[rangeKey] : null;
+
+    if (!SYMBOL_PATTERN.test(symbol)) {
+        return res.status(400).json({ error: "Invalid stock symbol" });
+    }
+    if (!config) {
+        return res.status(400).json({ error: `Range must be one of: ${Object.keys(CHART_RANGES).join(", ")}` });
+    }
+
+    try {
+        const series = await cached(`chart:${symbol}:${rangeKey}`, config.ttl, async () => {
+            const stockData = await fetchChart(symbol, { interval: config.interval, range: config.range });
+            return stockData ? buildSeries(stockData, rangeKey) : null;
+        });
+
+        if (!series || series.points.length === 0) {
+            return res.status(404).json({ error: "No chart data found for this symbol" });
+        }
+        res.json(series);
+    } catch (error) {
+        console.error("Error fetching chart data:", error.message);
+        sendUpstreamError(res, error, "Failed to fetch chart data from Yahoo Finance");
+    }
+});
+
+// Lightweight quotes for watchlists, portfolios, and market overview
+app.get("/api/quotes", async (req, res) => {
+    const symbols = [...new Set(
+        String(req.query.symbols || "")
+            .split(",")
+            .map((symbol) => symbol.trim().toUpperCase())
+            .filter(Boolean)
+    )];
+
+    if (symbols.length === 0 || symbols.length > MAX_BATCH_SYMBOLS
+        || symbols.some((symbol) => !SYMBOL_PATTERN.test(symbol))) {
+        return res.status(400).json({
+            error: `Provide 1-${MAX_BATCH_SYMBOLS} valid, comma-separated symbols`,
+        });
+    }
+
+    const outcomes = await mapWithConcurrency(symbols, BATCH_CONCURRENCY, async (symbol) => {
+        try {
+            const quote = await cached(`quote:${symbol}`, 30_000, async () => {
+                const stockData = await fetchChart(symbol, { interval: "1d", range: "1d" });
+                if (!stockData) return null;
+                const { symbol: resolved, name, price, currency, change, percentChange, marketState } =
+                    buildQuote(stockData);
+                return { symbol: resolved, name, price, currency, change, percentChange, marketState };
+            });
+            return { symbol, quote };
+        } catch (error) {
+            console.error(`Error fetching quote for ${symbol}:`, error.message);
+            return { symbol, error };
+        }
+    });
+
+    const quotes = outcomes.filter((outcome) => outcome.quote).map((outcome) => outcome.quote);
+    const failed = outcomes.filter((outcome) => !outcome.quote).map((outcome) => outcome.symbol);
+
+    if (quotes.length === 0) {
+        const upstreamErrors = outcomes.filter((outcome) => outcome.error);
+        if (upstreamErrors.length === 0) {
+            return res.status(404).json({ error: "No quotes found", failed });
+        }
+        const rateLimited = upstreamErrors.some((outcome) => outcome.error.response?.status === 429);
+        return res.status(rateLimited ? 503 : 502).json({
+            error: rateLimited
+                ? "Yahoo Finance is temporarily rate-limiting requests. Please try again later."
+                : "Failed to fetch quotes from Yahoo Finance",
+            failed,
+        });
+    }
+
+    res.json({ quotes, failed, updatedAt: new Date().toISOString() });
+});
+
 // Start Server
 if (require.main === module) {
     const PORT = process.env.PORT || 5000;
@@ -218,3 +331,4 @@ if (require.main === module) {
 }
 
 module.exports = app;
+module.exports.clearCache = () => cache.clear();

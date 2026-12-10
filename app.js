@@ -4,7 +4,7 @@ const API_BASE_URL = (window.APP_CONFIG?.API_BASE_URL || "").replace(/\/+$/, "")
 
 async function fetchJson(path) {
     const response = await fetch(`${API_BASE_URL}${path}`);
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
         throw new Error(data.error || `Request failed with status ${response.status}`);
@@ -13,25 +13,34 @@ async function fetchJson(path) {
     return data;
 }
 
-async function fetchStock() {
-    const companyName = document.getElementById("stockSymbol").value.trim();
+const loadListeners = [];
+
+async function fetchStock(symbolOverride) {
+    const input = document.getElementById("stockSymbol");
+    const knownSymbol = typeof symbolOverride === "string" ? symbolOverride : "";
+    const companyName = knownSymbol || input.value.trim();
     if (!companyName) return alert("Please enter a stock name!");
 
     try {
-        const symbolData = await fetchJson(
-            `/api/getStockSymbol/${encodeURIComponent(companyName)}`
-        );
+        let symbol = knownSymbol;
+        if (!symbol) {
+            const symbolData = await fetchJson(
+                `/api/getStockSymbol/${encodeURIComponent(companyName)}`
+            );
 
-        if (!symbolData.symbol) {
-            alert("Stock not found. Please enter a valid stock name.");
-            return;
+            if (!symbolData.symbol) {
+                alert("Stock not found. Please enter a valid stock name.");
+                return;
+            }
+            symbol = symbolData.symbol;
         }
 
         const stockData = await fetchJson(
-            `/api/getStockData/${encodeURIComponent(symbolData.symbol)}`
+            `/api/getStockData/${encodeURIComponent(symbol)}`
         );
         updateUI(stockData);
         document.getElementById("stockError").hidden = true;
+        loadListeners.forEach((listener) => listener(stockData));
     } catch (error) {
         console.error("Error fetching stock data:", error);
         const errorElement = document.getElementById("stockError");
@@ -66,3 +75,8 @@ function updateUI(data) {
 }
 
 window.fetchStock = fetchStock;
+window.StockApp = {
+    fetchJson,
+    fetchStock,
+    onLoad: (listener) => loadListeners.push(listener),
+};

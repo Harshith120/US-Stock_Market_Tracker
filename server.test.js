@@ -98,6 +98,118 @@ test("returns 404 when no stock quote is found", async () => {
     });
 });
 
+function chartResult(symbol, price, extra = {}) {
+    return {
+        meta: {
+            symbol,
+            shortName: `${symbol} Inc.`,
+            currency: "USD",
+            regularMarketPrice: price,
+            chartPreviousClose: 100,
+            ...extra.meta,
+        },
+        timestamp: extra.timestamp,
+        indicators: { quote: [extra.quote || {}] },
+    };
+}
+
+test("returns chart history and skips points without a close", async () => {
+    app.clearCache();
+    await withAxiosGet(async (url, options) => {
+        assert.match(url, /\/chart\/MSFT$/);
+        assert.deepEqual(options.params, { range: "1mo", interval: "1d" });
+        return {
+            data: {
+                chart: {
+                    result: [chartResult("MSFT", 110, {
+                        timestamp: [1, 2, 3],
+                        quote: { close: [100, null, 110], volume: [5, 6, 7] },
+                    })],
+                },
+            },
+        };
+    }, async () => {
+        const response = await fetch(`${baseUrl}/api/getChart/msft?range=1mo`);
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), {
+            symbol: "MSFT",
+            range: "1mo",
+            currency: "USD",
+            previousClose: 100,
+            points: [{ t: 1, c: 100, v: 5 }, { t: 3, c: 110, v: 7 }],
+        });
+    });
+});
+
+test("rejects unsupported chart ranges and malformed symbols", async () => {
+    const badRange = await fetch(`${baseUrl}/api/getChart/AAPL?range=10y`);
+    assert.equal(badRange.status, 400);
+
+    const prototypeRange = await fetch(`${baseUrl}/api/getChart/AAPL?range=constructor`);
+    assert.equal(prototypeRange.status, 400);
+
+    const badSymbol = await fetch(`${baseUrl}/api/getChart/${encodeURIComponent("BAD SYMBOL")}`);
+    assert.equal(badSymbol.status, 400);
+});
+
+test("returns lightweight batch quotes and reports symbols that failed", async () => {
+    app.clearCache();
+    await withAxiosGet(async (url) => {
+        if (url.endsWith("/chart/NVDA")) return { data: { chart: { result: [chartResult("NVDA", 110)] } } };
+        if (url.endsWith("/chart/NOPE")) return { data: { chart: { result: null } } };
+        throw new Error("network down");
+    }, async () => {
+        const response = await fetch(`${baseUrl}/api/quotes?symbols=nvda,NOPE,BROKEN,NVDA`);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.deepEqual(body.failed, ["NOPE", "BROKEN"]);
+        assert.deepEqual(body.quotes, [{
+            symbol: "NVDA",
+            name: "NVDA Inc.",
+            price: 110,
+            currency: "USD",
+            change: 10,
+            percentChange: 10,
+            marketState: "CLOSED",
+        }]);
+    });
+});
+
+test("validates batch quote symbols", async () => {
+    assert.equal((await fetch(`${baseUrl}/api/quotes`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/quotes?symbols=${encodeURIComponent("A B")}`)).status, 400);
+    const tooMany = Array.from({ length: 26 }, (_, index) => `S${index}`).join(",");
+    assert.equal((await fetch(`${baseUrl}/api/quotes?symbols=${tooMany}`)).status, 400);
+});
+
+test("returns autocomplete suggestions for tradable securities only", async () => {
+    app.clearCache();
+    await withAxiosGet(async (url, options) => {
+        assert.equal(options.params.q, "tesla");
+        return {
+            data: {
+                quotes: [
+                    { symbol: "TSLA", shortname: "Tesla, Inc.", exchDisp: "NASDAQ", quoteType: "EQUITY" },
+                    { symbol: "TSLA-OPT", shortname: "Option", quoteType: "OPTION" },
+                    { shortname: "No symbol", quoteType: "EQUITY" },
+                ],
+            },
+        };
+    }, async () => {
+        const response = await fetch(`${baseUrl}/api/search?q=tesla`);
+        assert.deepEqual(await response.json(), {
+            results: [{ symbol: "TSLA", name: "Tesla, Inc.", exchange: "NASDAQ", type: "EQUITY" }],
+        });
+    });
+});
+
+test("serves only the frontend files", async () => {
+    assert.equal((await fetch(`${baseUrl}/`)).status, 200);
+    assert.equal((await fetch(`${baseUrl}/features.js`)).status, 200);
+    assert.equal((await fetch(`${baseUrl}/server.js`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/package.json`)).status, 404);
+});
+
 test("returns 503 when Yahoo Finance rate-limits a quote request", async () => {
     await withAxiosGet(async () => {
         const error = new Error("Too Many Requests");

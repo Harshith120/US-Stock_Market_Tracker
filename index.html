@@ -7,8 +7,19 @@
     <meta name="theme-color" content="#f4f7fb">
     <meta name="description" content="A clean, simple dashboard for checking U.S. stock quotes.">
     <title>Marketline | Stock Tracker</title>
+    <script>
+        try {
+            var root = document.documentElement;
+            root.dataset.theme = localStorage.getItem("marketline.theme")
+                || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+            root.dataset.density = "comfortable";
+        } catch (error) { }
+    </script>
     <script defer src="config.js"></script>
     <script defer src="app.js"></script>
+    <script defer src="calc.js"></script>
+    <script defer src="chart.js"></script>
+    <script defer src="features.js"></script>
     <style>
         :root {
             color-scheme: light;
@@ -568,6 +579,7 @@
             }
         }
     </style>
+    <link rel="stylesheet" href="features.css">
 </head>
 
 <body>
@@ -587,6 +599,12 @@
             <div class="topbar-note">
                 <span class="status-dot" aria-hidden="true"></span>
                 U.S. Stock Tracker
+            </div>
+            <div class="prefs" role="group" aria-label="Display preferences">
+                <button type="button" class="pref-button" id="themeToggle" aria-pressed="false"
+                    title="Toggle dark mode">
+                    <span aria-hidden="true">☾</span><span class="pref-label">Dark</span>
+                </button>
             </div>
         </header>
 
@@ -611,6 +629,7 @@
                             </svg>
                             <input type="text" id="stockSymbol" name="stockSymbol"
                                 placeholder="Try Apple, Microsoft, or AAPL" autocomplete="off" required>
+                            <ul class="suggestions" id="searchSuggestions" role="listbox" hidden></ul>
                         </div>
                         <button class="search-button" type="submit" aria-label="Search stocks">
                             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -620,7 +639,8 @@
                             Search
                         </button>
                     </div>
-                    <p class="search-hint">Enter a company name or ticker symbol to get started.</p>
+                    <p class="search-hint">Enter a company name or ticker symbol to get started. Press <kbd>/</kbd> to
+                        search from anywhere.</p>
                 </form>
             </section>
 
@@ -646,6 +666,13 @@
                                     <p id="stockChange"></p>
                                     <p id="marketState"></p>
                                 </div>
+                            </div>
+                            <div class="quote-actions" id="quoteActions" hidden>
+                                <button type="button" class="action-button" id="watchToggle" aria-pressed="false">
+                                    ☆ Watch
+                                </button>
+                                <button type="button" class="action-button" id="portfolioAdd">＋ Portfolio</button>
+                                <button type="button" class="action-button" id="compareAdd">⇄ Compare</button>
                             </div>
                         </div>
                         <div class="quote-decoration" aria-hidden="true">
@@ -674,15 +701,163 @@
                             <p id="stockVolume" class="metric-value"></p>
                         </article>
                     </div>
+
+                    <div class="chart-panel">
+                        <div class="chart-toolbar">
+                            <h3 class="panel-title">Price history</h3>
+                            <div class="range-bar" id="chartRanges" role="group" aria-label="Chart range"></div>
+                        </div>
+                        <div class="chart-wrap">
+                            <canvas id="priceChart" role="img" aria-label="Price history chart"></canvas>
+                        </div>
+                        <p id="chartStatus" class="panel-status">Search for a stock to see its price history.</p>
+                    </div>
                 </div>
                 <p id="stockError" class="request-error" role="alert" hidden></p>
+            </section>
+
+            <section class="explore" aria-labelledby="explore-title">
+                <div class="section-heading">
+                    <h2 id="explore-title">Explore</h2>
+                    <span id="lastUpdated"></span>
+                </div>
+
+                <div class="panel-card">
+                    <div class="tabs" role="tablist" aria-label="Explore the market">
+                        <button type="button" role="tab" id="tab-market" aria-controls="panel-market"
+                            aria-selected="true" data-tab="market">Market</button>
+                        <button type="button" role="tab" id="tab-watchlist" aria-controls="panel-watchlist"
+                            aria-selected="false" tabindex="-1" data-tab="watchlist">Watchlist</button>
+                        <button type="button" role="tab" id="tab-portfolio" aria-controls="panel-portfolio"
+                            aria-selected="false" tabindex="-1" data-tab="portfolio">Portfolio</button>
+                        <button type="button" role="tab" id="tab-compare" aria-controls="panel-compare"
+                            aria-selected="false" tabindex="-1" data-tab="compare">Compare</button>
+                    </div>
+
+                    <div class="tab-panel" role="tabpanel" id="panel-market" aria-labelledby="tab-market">
+                        <div class="index-grid" id="indexGrid"></div>
+                        <div class="market-row">
+                            <div class="mini-card">
+                                <h3 class="panel-title">Market mood</h3>
+                                <div class="mood-track" aria-hidden="true">
+                                    <span class="mood-marker" id="moodMarker"></span>
+                                </div>
+                                <p class="mood-label" id="moodLabel">—</p>
+                                <p class="panel-status" id="moodDetail"></p>
+                            </div>
+                            <div class="mini-card">
+                                <h3 class="panel-title">Top movers</h3>
+                                <ul class="mover-list" id="moversList"></ul>
+                            </div>
+                        </div>
+                        <h3 class="panel-title">Large-cap heatmap</h3>
+                        <div class="heatmap" id="heatmap"></div>
+                        <p class="panel-status" id="marketStatus">Loading market data…</p>
+                    </div>
+
+                    <div class="tab-panel" role="tabpanel" id="panel-watchlist" aria-labelledby="tab-watchlist" hidden>
+                        <form class="inline-form" id="watchForm" autocomplete="off">
+                            <div class="field-wrap">
+                                <input type="text" id="watchInput" placeholder="Add a ticker, e.g. NVDA"
+                                    aria-label="Add a ticker to your watchlist" maxlength="15"
+                                    autocapitalize="characters" required>
+                                <ul class="suggestions" id="watchSuggestions" role="listbox" hidden></ul>
+                            </div>
+                            <button type="submit" class="btn btn-primary">Add</button>
+                            <select id="watchSort" aria-label="Sort watchlist">
+                                <option value="added">Order added</option>
+                                <option value="symbol">Symbol A–Z</option>
+                                <option value="change">Biggest movers</option>
+                            </select>
+                        </form>
+                        <ul class="asset-list" id="watchlistBody"></ul>
+                        <p class="panel-status" id="watchStatus"></p>
+                    </div>
+
+                    <div class="tab-panel" role="tabpanel" id="panel-portfolio" aria-labelledby="tab-portfolio" hidden>
+                        <form class="inline-form" id="holdingForm" autocomplete="off">
+                            <div class="field-wrap">
+                                <input type="text" id="holdingSymbol" placeholder="Ticker" aria-label="Ticker symbol"
+                                    maxlength="15" autocapitalize="characters" required>
+                                <ul class="suggestions" id="holdingSuggestions" role="listbox" hidden></ul>
+                            </div>
+                            <input type="number" id="holdingShares" class="narrow-input" placeholder="Shares"
+                                aria-label="Number of shares" min="0.0001" step="any" required>
+                            <input type="number" id="holdingCost" class="narrow-input" placeholder="Buy price"
+                                aria-label="Buy price per share (blank uses current price)" min="0.0001" step="any">
+                            <button type="submit" class="btn btn-primary">Add position</button>
+                        </form>
+                        <p class="form-hint">A simulator for tracking imaginary positions. Values assume U.S. dollars and
+                            are stored only in this browser.</p>
+                        <div class="summary-grid" id="portfolioSummary"></div>
+                        <div class="allocation" id="portfolioAllocation" hidden></div>
+                        <div class="table-scroll">
+                            <table class="data-table" id="portfolioTable" hidden>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Symbol</th>
+                                        <th scope="col" class="num">Shares</th>
+                                        <th scope="col" class="num">Avg cost</th>
+                                        <th scope="col" class="num">Price</th>
+                                        <th scope="col" class="num">Value</th>
+                                        <th scope="col" class="num">Today</th>
+                                        <th scope="col" class="num">Total return</th>
+                                        <th scope="col"><span class="visually-hidden">Remove</span></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="portfolioBody"></tbody>
+                            </table>
+                        </div>
+                        <div class="panel-footer">
+                            <p class="panel-status" id="portfolioStatus"></p>
+                            <button type="button" class="btn btn-ghost" id="portfolioClear" hidden>Clear all</button>
+                        </div>
+                    </div>
+
+                    <div class="tab-panel" role="tabpanel" id="panel-compare" aria-labelledby="tab-compare" hidden>
+                        <form class="inline-form" id="compareForm" autocomplete="off">
+                            <div class="field-wrap">
+                                <input type="text" id="compareInput" placeholder="Add up to 3 tickers"
+                                    aria-label="Add a ticker to compare" maxlength="15" autocapitalize="characters"
+                                    required>
+                                <ul class="suggestions" id="compareSuggestions" role="listbox" hidden></ul>
+                            </div>
+                            <button type="submit" class="btn btn-primary">Add</button>
+                            <button type="button" class="btn btn-ghost" id="compareExample">Try AAPL vs MSFT</button>
+                        </form>
+                        <div class="chip-row" id="compareChips"></div>
+                        <div class="chart-toolbar">
+                            <h3 class="panel-title">Performance since start of period</h3>
+                            <div class="range-bar" id="compareRanges" role="group" aria-label="Comparison range"></div>
+                        </div>
+                        <div class="chart-wrap">
+                            <canvas id="compareChart" role="img" aria-label="Comparison chart"></canvas>
+                        </div>
+                        <p class="panel-status" id="compareStatus">Add two or more tickers to compare their performance.</p>
+                        <div class="table-scroll">
+                            <table class="data-table" id="compareTable" hidden>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Symbol</th>
+                                        <th scope="col" class="num">Start</th>
+                                        <th scope="col" class="num">Latest</th>
+                                        <th scope="col" class="num">Return</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="compareBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
             </section>
         </main>
 
         <footer>
-            Stock quotes are provided by Yahoo Finance and may be delayed or temporarily unavailable.
+            Stock quotes are provided by Yahoo Finance and may be delayed or temporarily unavailable. Not investment
+            advice.
         </footer>
     </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 
 </html>

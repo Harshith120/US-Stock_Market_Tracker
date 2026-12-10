@@ -8,6 +8,12 @@ A simple full-stack stock tracker built with Node.js, Express, and vanilla JavaS
 - View current price, change, percentage change, and market state
 - Display opening price, daily high/low, and trading volume
 - Responsive interface
+- Interactive price chart (1D–5Y) with hover tooltip
+- Autocomplete search and `/` keyboard shortcut
+- Market overview: indices, sector heatmap, mood gauge, top movers
+- Watchlist, imaginary portfolio simulator, and side-by-side stock comparison
+- Dark mode, compact density, and abbreviated numbers
+- Watchlist, portfolio, and preferences are stored only in your browser (`localStorage`)
 - Node.js proxy endpoints for Yahoo Finance requests
 
 ## Tech Stack
@@ -91,16 +97,26 @@ npm test
 
 - `GET /api/getStockSymbol/:company` — resolves a company name to a ticker symbol
 - `GET /api/getStockData/:symbol` — returns quote data for a ticker symbol
+- `GET /api/search?q=` — autocomplete suggestions (stocks, ETFs, indices; max 8)
+- `GET /api/getChart/:symbol?range=1d|5d|1mo|6mo|1y|5y` — price history points
+- `GET /api/quotes?symbols=A,B` — lightweight batch quotes (max 25 symbols)
+
+Responses from the new endpoints are cached briefly in memory, `/api` is limited to 300 requests per minute per client, and only the frontend files are served statically.
 
 ## Project Structure
 
 ```text
 .
 ├── index.html       # Application interface
-├── app.js           # Frontend API calls and UI updates
+├── app.js           # Core search and quote flow
+├── calc.js          # Portfolio, return and market-mood calculations
+├── chart.js         # Dependency-free canvas chart
+├── features.js      # Tabs, watchlist, portfolio, compare, preferences
+├── features.css     # Styles for new features, dark mode, compact density
 ├── config.js        # Frontend backend URL configuration
 ├── server.js        # Express server and Yahoo Finance proxy
 ├── server.test.js   # API tests
+├── calc.test.js     # Calculation tests
 ├── package.json     # Scripts and dependencies
 └── .env.example     # Example environment variables
 ```
