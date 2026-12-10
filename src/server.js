@@ -23,7 +23,16 @@ const CHART_RANGES = {
     "5y": { range: "5y", interval: "1wk", ttl: 300_000 },
 };
 // Only the frontend files are public; server code and config files stay private.
-const PUBLIC_FILES = ["index.html", "app.js", "config.js", "calc.js", "chart.js", "features.js", "features.css"];
+const PUBLIC_DIR = path.join(__dirname, "..", "public");
+const PUBLIC_FILES = [
+    "index.html",
+    "js/app.js",
+    "js/config.js",
+    "js/calc.js",
+    "js/chart.js",
+    "js/features.js",
+    "css/features.css",
+];
 
 const cache = new Map();
 
@@ -156,9 +165,9 @@ function sendUpstreamError(res, error, message) {
 app.use("/api", rateLimit({ windowMs: 60_000, max: 300 }));
 
 PUBLIC_FILES.forEach((file) => {
-    app.get(`/${file}`, (req, res) => res.sendFile(path.join(__dirname, file)));
+    app.get(`/${file}`, (req, res) => res.sendFile(path.join(PUBLIC_DIR, file)));
 });
-app.get("/", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
+app.get("/", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "index.html")));
 
 // Fetch Stock Symbol from Yahoo Finance
 app.get("/api/getStockSymbol/:company", async (req, res) => {

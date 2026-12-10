@@ -60,8 +60,8 @@ test("uses same-origin API requests and keeps the quote panel retryable after er
         console: { error() {} },
         alert() {},
     };
-    vm.runInNewContext(readFileSync(path.join(__dirname, "config.js"), "utf8"), context);
-    vm.runInNewContext(readFileSync(path.join(__dirname, "app.js"), "utf8"), context);
+    vm.runInNewContext(readFileSync(path.join(__dirname, "..", "public", "js", "config.js"), "utf8"), context);
+    vm.runInNewContext(readFileSync(path.join(__dirname, "..", "public", "js", "app.js"), "utf8"), context);
 
     await context.window.fetchStock();
     assert.equal(getElement("stockError").textContent, "Yahoo Finance is unavailable");
@@ -79,7 +79,7 @@ test("uses same-origin API requests and keeps the quote panel retryable after er
 });
 
 test("routes local preview pages to the Express API port", () => {
-    const config = readFileSync(path.join(__dirname, "config.js"), "utf8");
+    const config = readFileSync(path.join(__dirname, "..", "public", "js", "config.js"), "utf8");
     const window = {
         location: {
             protocol: "http:",

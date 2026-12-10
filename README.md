@@ -75,7 +75,7 @@ npm run dev
 
 ## Configuration
 
-The frontend uses `config.js` to configure the backend URL:
+The frontend uses `public/js/config.js` to configure the backend URL:
 
 ```js
 window.APP_CONFIG = {
@@ -107,18 +107,24 @@ Responses from the new endpoints are cached briefly in memory, `/api` is limited
 
 ```text
 .
-├── index.html       # Application interface
-├── app.js           # Core search and quote flow
-├── calc.js          # Portfolio, return and market-mood calculations
-├── chart.js         # Dependency-free canvas chart
-├── features.js      # Tabs, watchlist, portfolio, compare, preferences
-├── features.css     # Styles for new features, dark mode, compact density
-├── config.js        # Frontend backend URL configuration
-├── server.js        # Express server and Yahoo Finance proxy
-├── server.test.js   # API tests
-├── calc.test.js     # Calculation tests
-├── package.json     # Scripts and dependencies
-└── .env.example     # Example environment variables
+├── public/                  # Frontend (served by Express)
+│   ├── index.html           # Application interface
+│   ├── css/
+│   │   └── features.css     # Feature styles, dark mode
+│   └── js/
+│       ├── config.js        # Frontend backend URL configuration
+│       ├── app.js           # Core search and quote flow
+│       ├── calc.js          # Portfolio, return and market-mood calculations
+│       ├── chart.js         # Dependency-free canvas chart
+│       └── features.js      # Tabs, watchlist, portfolio, compare, preferences
+├── src/
+│   └── server.js            # Express server and Yahoo Finance proxy
+├── tests/
+│   ├── app.test.js          # Frontend config/fetch tests
+│   ├── calc.test.js         # Calculation tests
+│   └── server.test.js       # API tests
+├── package.json             # Scripts and dependencies
+└── .env.example             # Example environment variables
 ```
 
 ## Data Source

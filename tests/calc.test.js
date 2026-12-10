@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { computePortfolio, marketMood, mergeHolding, periodReturn } = require("./calc");
+const { computePortfolio, marketMood, mergeHolding, periodReturn } = require("../public/js/calc");
 
 test("merges purchases of the same stock using a weighted average cost", () => {
     const holdings = [{ symbol: "AAPL", shares: 10, cost: 100 }];
